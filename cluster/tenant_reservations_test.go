@@ -29,7 +29,7 @@ func TestTenantReservations(t *testing.T) {
 		request []string
 		wantMsg string
 	}{
-		{name: "variant of a reserved name", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `class "Books": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from a tenant being added by another request)`},
+		{name: "variant of a reserved name", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `class "Books": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from another tenant)`},
 		{name: "same spelling reserved", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"Alice"}},
 		{name: "existing pair re-sent", held: map[string][]string{"Books": {"Alice"}}, exists: []string{"Alice", "alice"}, class: "Books", request: []string{"alice"}},
 		{name: "re-send of an existing name against a reserved variant", held: map[string][]string{"Books": {"Alice"}}, exists: []string{"alice"}, class: "Books", request: []string{"alice"}, wantMsg: `conflict for tenant "alice"`},

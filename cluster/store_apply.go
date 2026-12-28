@@ -43,12 +43,22 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		"class": req.Class,
 	}).Debug("server.execute")
 
-	// Serialize AddTenants per class so the pre-commit cap check can't race the
-	// apply that increments the count (Execute blocks until apply). Skipped when
-	// the cap is unlimited — nothing to make race-free.
-	if req.Type == api.ApplyRequest_TYPE_ADD_TENANT && st.schemaManager.TenantLimitEnforced() {
+	// A tenant add holds tenantAddLocks until it applies, exclusively under a tenant cap so the
+	// cap check cannot race the apply that raises the count. A class delete takes it exclusively,
+	// so no add checked against the class applies after a delete and same-name restore.
+	switch req.Type {
+	case api.ApplyRequest_TYPE_ADD_TENANT:
+		if st.schemaManager.TenantLimitEnforced() {
+			st.tenantAddLocks.Lock(req.Class)
+			defer st.tenantAddLocks.Unlock(req.Class)
+		} else {
+			st.tenantAddLocks.RLock(req.Class)
+			defer st.tenantAddLocks.RUnlock(req.Class)
+		}
+	case api.ApplyRequest_TYPE_DELETE_CLASS:
 		st.tenantAddLocks.Lock(req.Class)
 		defer st.tenantAddLocks.Unlock(req.Class)
+	default:
 	}
 
 	// Serialize AddClass per namespace for the same reason, keyed by the
