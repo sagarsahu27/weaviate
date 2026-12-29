@@ -675,14 +675,22 @@ func (s *schema) rejectCaseVariantTenants(class string, names []string) error {
 	if len(conflicts) == 0 {
 		return nil
 	}
-	refused := make([]error, 0, len(conflicts))
+	return RefuseTenants(names, conflicts)
+}
+
+// RefuseTenants refuses, in the order of names, every name conflicts holds an error for,
+// once each. It deletes the refused names from conflicts.
+func RefuseTenants(names []string, conflicts map[string]error) *entSchema.RefusedTenantsError {
+	errs := make([]error, 0, len(conflicts))
+	refused := make([]entSchema.RefusedTenant, 0, len(conflicts))
 	for _, name := range names {
 		if err, ok := conflicts[name]; ok {
-			refused = append(refused, err)
+			errs = append(errs, err)
+			refused = append(refused, entSchema.RefusedTenant{Name: name, Reason: err.Error()})
 			delete(conflicts, name)
 		}
 	}
-	return fmt.Errorf("%w: %w", ErrBadRequest, errors.Join(refused...))
+	return &entSchema.RefusedTenantsError{Refused: refused, Err: fmt.Errorf("%w: %w", ErrBadRequest, errors.Join(errs...))}
 }
 
 // tenantCaseConflicts returns, keyed by name, an error for each name not in physical

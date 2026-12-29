@@ -633,47 +633,55 @@ func Test_BatchManager_AddObjects_CaseVariantTenantFailsOnlyItsEntries(t *testin
 		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true, AutoTenantCreation: true},
 	}
 	leaderErr := errors.New("leader unavailable")
+	namelessRefusal := NewErrInvalidUserInput("tenant name at index 0: invalid")
+	foreignRefusal := &schema.RefusedTenantsError{Refused: []schema.RefusedTenant{{Name: "Zed", Reason: "refused"}}, Err: errors.New("refused Zed")}
 	tests := []struct {
-		name          string
-		tenants       []string
-		leaderRefuses []string
-		invalid       []string
-		addTenantsErr error
-		transientFor  []string
-		wantRefused   []bool
-		wantAdded     []string
-		maxAddCalls   int // 0 skips the check
-		wantErr       error
+		name               string
+		tenants            []string
+		leaderRefuses      []string
+		leaderRefusesLater []string
+		invalid            []string
+		badID              []int // entries failing validation on their UUID
+		addTenantsErr      error
+		transientFor       []string
+		wantRefused        []bool
+		wantAdded          []string
+		wantAddCalls       int // 0 skips the check
+		wantErr            error
 	}{
 		{
 			name: "mixed batch", tenants: []string{"Bob", "alice", "Carol", "alice", "Bob"}, leaderRefuses: []string{"alice"},
-			wantRefused: []bool{false, true, false, true, false}, wantAdded: []string{"Bob", "Carol"},
-		},
-		{name: "every tenant refused", tenants: []string{"alice", "alice"}, leaderRefuses: []string{"alice"}, wantRefused: []bool{true, true}},
-		{
-			name: "leader refuses one name", tenants: []string{"Bob", "Carol", "Dave", "Erin", "Frank", "Gina", "Hank", "Acme"},
-			leaderRefuses: []string{"Acme"},
-			wantRefused:   []bool{false, false, false, false, false, false, false, true},
-			wantAdded:     []string{"Bob", "Carol", "Dave", "Erin", "Frank", "Gina", "Hank"},
-			maxAddCalls:   7, // halving, not one call per name
+			wantRefused: []bool{false, true, false, true, false}, wantAdded: []string{"Bob", "Carol"}, wantAddCalls: 2,
 		},
 		{
 			name: "leader refuses every name", tenants: []string{"Acme", "Bert"}, leaderRefuses: []string{"Acme", "Bert"},
-			wantRefused: []bool{true, true},
+			wantRefused: []bool{true, true}, wantAddCalls: 1,
+		},
+		{
+			name: "leader refuses another name on the retry", tenants: []string{"Acme", "Bert", "Carol"},
+			leaderRefuses: []string{"Acme"}, leaderRefusesLater: []string{"Bert"},
+			wantRefused: []bool{true, true, false}, wantAdded: []string{"Carol"}, wantAddCalls: 3,
 		},
 		{
 			name: "invalid name is refused without asking the leader", tenants: []string{"Bob", "bad name", "Carol"},
 			invalid:     []string{"bad name"},
 			wantRefused: []bool{false, true, false}, wantAdded: []string{"Bob", "Carol"},
-			maxAddCalls: 1,
+			wantAddCalls: 1,
+		},
+		{
+			name: "entry failing validation neither creates its tenant nor claims the spelling", tenants: []string{"Alice", "alice"},
+			badID: []int{0}, wantRefused: []bool{false, false}, wantAdded: []string{"alice"}, wantAddCalls: 1,
+		},
+		{name: "batch failing validation creates no tenant", tenants: []string{"Alice", "Bob"}, badID: []int{0, 1}, wantRefused: []bool{false, false}},
+		{
+			name: "tenant named by a passing and a failing entry is created", tenants: []string{"Bob", "Bob"},
+			badID: []int{1}, wantRefused: []bool{false, false}, wantAdded: []string{"Bob"}, wantAddCalls: 1,
 		},
 		{name: "leader error that is not user input fails the batch", tenants: []string{"Bob"}, addTenantsErr: leaderErr, wantErr: leaderErr},
+		{name: "refusal naming no tenant fails the batch", tenants: []string{"Bob"}, addTenantsErr: namelessRefusal, wantErr: namelessRefusal},
+		{name: "refusal naming another tenant fails the batch", tenants: []string{"Bob"}, addTenantsErr: foreignRefusal, wantErr: foreignRefusal},
 		{
-			name: "leader error in the second half fails the batch", tenants: []string{"Acme", "Bert"},
-			leaderRefuses: []string{"Acme"}, transientFor: []string{"Bert"}, addTenantsErr: leaderErr, wantErr: leaderErr,
-		},
-		{
-			name: "leader error in the first half fails the batch", tenants: []string{"Bert", "Acme"},
+			name: "leader error on the retry fails the batch", tenants: []string{"Acme", "Bert"},
 			leaderRefuses: []string{"Acme"}, transientFor: []string{"Bert"}, addTenantsErr: leaderErr, wantErr: leaderErr,
 		},
 	}
@@ -683,10 +691,11 @@ func Test_BatchManager_AddObjects_CaseVariantTenantFailsOnlyItsEntries(t *testin
 			objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
 			cfg := &config.WeaviateConfig{}
 			schemaManager := &fakeSchemaManager{
-				GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
-				LeaderRefuses:     tc.leaderRefuses,
-				AddTenantsErr:     tc.addTenantsErr,
-				TransientFor:      tc.transientFor,
+				GetSchemaResponse:  schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+				LeaderRefuses:      tc.leaderRefuses,
+				LeaderRefusesLater: tc.leaderRefusesLater,
+				AddTenantsErr:      tc.addTenantsErr,
+				TransientFor:       tc.transientFor,
 			}
 			logger, _ := test.NewNullLogger()
 			modulesProvider := getFakeModulesProvider()
@@ -699,6 +708,9 @@ func Test_BatchManager_AddObjects_CaseVariantTenantFailsOnlyItsEntries(t *testin
 			objects := make([]*models.Object, len(tc.tenants))
 			for i, tenant := range tc.tenants {
 				objects[i] = &models.Object{Class: "Books", Tenant: tenant}
+				if slices.Contains(tc.badID, i) {
+					objects[i].ID = "not-a-uuid"
+				}
 			}
 			defer func() {
 				var tenantAuthz [][]string
@@ -717,9 +729,13 @@ func Test_BatchManager_AddObjects_CaseVariantTenantFailsOnlyItsEntries(t *testin
 			require.NoError(t, err)
 			require.Len(t, added, len(tc.tenants))
 			for i, refused := range tc.wantRefused {
+				if slices.Contains(tc.badID, i) {
+					require.ErrorContains(t, added[i].Err, "invalid UUID", "entry %d", i)
+					continue
+				}
 				if !refused {
 					require.NoError(t, added[i].Err, "entry %d", i)
-				} else if tenant := tc.tenants[i]; slices.Contains(tc.leaderRefuses, tenant) {
+				} else if tenant := tc.tenants[i]; slices.Contains(tc.leaderRefuses, tenant) || slices.Contains(tc.leaderRefusesLater, tenant) {
 					require.ErrorIs(t, added[i].Err, leaderRefusal(tenant), "entry %d", i)
 				} else {
 					require.True(t, slices.Contains(tc.invalid, tenant), "entry %d refused for no reason", i)
@@ -728,13 +744,13 @@ func Test_BatchManager_AddObjects_CaseVariantTenantFailsOnlyItsEntries(t *testin
 					require.ErrorContains(t, added[i].Err, tenant, "entry %d", i)
 				}
 			}
-			if tc.maxAddCalls > 0 {
-				require.LessOrEqual(t, schemaManager.AddTenantsCalls, tc.maxAddCalls, "refused names were retried one at a time")
+			if tc.wantAddCalls > 0 {
+				require.Equal(t, tc.wantAddCalls, schemaManager.AddTenantsCalls, "the rest is retried once per round of refusals")
 			}
 			require.Equal(t, tc.wantAdded, schemaManager.AddedTenants)
 			require.Equal(t, float64(len(tc.wantAdded)), testutil.ToFloat64(autoSchema.tenantsCount), "refused tenants counted as created")
 			for i, refused := range tc.wantRefused {
-				if refused {
+				if refused || (slices.Contains(tc.badID, i) && !slices.Contains(tc.wantAdded, tc.tenants[i])) {
 					require.NotContains(t, schemaManager.ActivatedTenants, tc.tenants[i])
 				}
 			}

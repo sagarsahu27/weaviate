@@ -13,6 +13,7 @@ package objects
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -60,7 +61,8 @@ type fakeSchemaManager struct {
 	AddClassErr             error
 	AddClassPropertyErr     error
 	WaitForUpdateErr        error
-	LeaderRefuses           []string // names AddTenants refuses as user input, failing the whole call
+	LeaderRefuses           []string // names AddTenants refuses by name, failing the whole call
+	LeaderRefusesLater      []string // as LeaderRefuses, from the second call on
 	AddTenantsErr           error
 	TransientFor            []string // if set, AddTenantsErr is returned only for a call naming one of these
 	// observed
@@ -233,13 +235,23 @@ func (f *fakeSchemaManager) AddTenants(ctx context.Context,
 ) (uint64, error) {
 	f.tenantsEnabled = true
 	f.AddTenantsCalls++
+	if f.AddTenantsCalls > 16 {
+		return 0, stderrors.New("fakeSchemaManager: AddTenants retried without end")
+	}
 	if f.AddTenantsErr != nil && len(f.TransientFor) == 0 {
 		return 0, f.AddTenantsErr
 	}
+	var refused []error
+	var reasons []schema.RefusedTenant
 	for _, t := range tenants {
-		if slices.Contains(f.LeaderRefuses, t.Name) {
-			return 0, leaderRefusal(t.Name)
+		if slices.Contains(f.LeaderRefuses, t.Name) ||
+			(f.AddTenantsCalls > 1 && slices.Contains(f.LeaderRefusesLater, t.Name)) {
+			refused = append(refused, leaderRefusal(t.Name))
+			reasons = append(reasons, schema.RefusedTenant{Name: t.Name, Reason: leaderRefusal(t.Name).Error()})
 		}
+	}
+	if len(refused) > 0 {
+		return 0, &schema.RefusedTenantsError{Refused: reasons, Err: stderrors.Join(refused...)}
 	}
 	for _, t := range tenants {
 		if slices.Contains(f.TransientFor, t.Name) {
