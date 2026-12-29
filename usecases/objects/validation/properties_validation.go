@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/weaviate/weaviate/entities/models"
@@ -560,19 +561,58 @@ func parseCoordinate(raw interface{}) (float64, error) {
 	}
 }
 
+var base64Regex = regexp.MustCompile(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$`)
+
 func blobVal(val interface{}) (string, error) {
 	typed, ok := val.(string)
 	if !ok {
 		return "", fmt.Errorf("not a blob base64 string, but %T", val)
 	}
 
-	base64Regex := regexp.MustCompile(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$`)
 	ok = base64Regex.MatchString(typed)
 	if !ok {
 		return "", fmt.Errorf("not a valid blob base64 string")
 	}
 
 	return typed, nil
+}
+
+func blobVal2(v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("not a string")
+	}
+
+	var size int // Count characters.
+	var tail int // Count trailing ==.
+	for _, r := range s {
+		switch {
+		default:
+			return "", fmt.Errorf("invalid character %q", r)
+		case unicode.IsSpace(r):
+			// Ignore whitespace.
+			continue
+		case 'a' <= r && r <= 'z',
+			'A' <= r && r <= 'Z',
+			'0' <= r && r <= '9',
+			r == '+', r == '/':
+			if tail > 0 {
+				return "", fmt.Errorf("data after padding")
+			}
+		case r == '=':
+			if tail == 3 {
+				return "", fmt.Errorf("too much padding")
+			}
+			tail++
+		}
+		size++
+	}
+
+	if size == 0 || size%4 != 0 {
+		return "", fmt.Errorf("must be a multiple of 4")
+	}
+
+	return s, nil
 }
 
 // parseAndValidateSingleRef authorizes and probes the reference target. A
